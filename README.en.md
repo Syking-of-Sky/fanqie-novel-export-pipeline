@@ -105,3 +105,7 @@ See `docs/troubleshooting.en.md` for the expanded troubleshooting table.
 ## Security and privacy
 
 Before committing, review `git status --ignored` and scan for identifiers, cookies, bearer values, registration keys, and absolute paths. Keep deployment secrets in a secret manager, environment, or ignored local profile; rotate any value that was accidentally logged.
+
+## License
+
+Original work is licensed under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic and the other parties defined there.

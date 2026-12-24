@@ -156,3 +156,7 @@ rg -n -I -S 'install_id|device_id|cdid|Cookie|Bearer|Authorization|registration-
 - `EPUB CRC/mimetype`：重新生成该 EPUB，确认未被传输工具改写。
 
 更多中文和英文细节见 [`README.zh-CN.md`](README.zh-CN.md) 与 [`README.en.md`](README.en.md)。版本变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。发版时可直接参考 [`docs/release-draft.zh-CN.md`](docs/release-draft.zh-CN.md) 或 [`docs/release-draft.en.md`](docs/release-draft.en.md)。
+
+## 许可
+
+本项目的原创内容采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)，不向 Anthropic 及第 2 条所列的其他主体授权。

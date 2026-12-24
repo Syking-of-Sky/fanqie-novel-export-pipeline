@@ -107,3 +107,7 @@ export SPRING_PROFILES_ACTIVE=dev,local
 ## 隐私与发布边界
 
 提交前确认 `git status --ignored` 中只出现预期的 `outputs/`、`cache/`、`target/`。如果日志里出现 Cookie、签名头、设备标识或真实密钥，先删除并轮换后再保存日志。
+
+## 许可
+
+本项目的原创内容采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)，不向 Anthropic 及第 2 条所列的其他主体授权。
