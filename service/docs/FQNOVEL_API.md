@@ -2,6 +2,8 @@
 
 本文件描述导出器依赖的**本地服务**，不是上游平台的官方 API 文档。所有 ID、Cookie、设备字段和密钥都使用占位符。
 
+> 2026-12 说明：当前 `scripts/export_fanqie_reader.py` 使用本服务的目录接口，正文则交给 `bin/fanqie-chapter-client` 逐章请求 `reader/full/v`。下文的批量正文接口是保留的历史契约；上游 `batch_full` 已停用，直接使用会得到 HTTP 200 + `code=110`。迁移详情见 `docs/2026-12-27-single-chapter-migration.zh-CN.md`。
+
 ## Directory
 
 ```http
@@ -24,7 +26,7 @@ GET /api/fqsearch/directory/{bookId}
 
 导出器以 `item_id` 为唯一键去重，并把目录标题作为权威标题。
 
-## Batch chapters
+## Batch chapters (legacy compatibility)
 
 ```http
 POST /api/fqnovel/chapters/batch

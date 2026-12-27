@@ -13,18 +13,34 @@ import html
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 import zipfile
 from pathlib import Path
 from urllib.parse import urlparse
 
-import requests
+try:
+    import requests
+except ModuleNotFoundError as exc:
+    # The desktop launcher may resolve Homebrew Python before the 3.11 install with requests.
+    python311 = "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11"
+    if (
+        __name__ != "__main__"
+        or exc.name != "requests"
+        or not os.access(python311, os.X_OK)
+        or os.path.samefile(sys.executable, python311)
+    ):
+        raise
+    os.execv(python311, [python311, *sys.argv])
 
 from epub_writer import write_epub
+from export_errors import retry_with_ids, user_message
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT_ROOT = ROOT / "outputs"
 DEFAULT_CACHE_ROOT = ROOT / "cache"
+DEFAULT_CHAPTER_CLIENT = ROOT / "bin" / "fanqie-chapter-client"
 DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; FanqieExportPipeline/1.0)"
 MIN_COVER_BYTES = 1024
 JPEG_SIGNATURE = b"\xff\xd8\xff"
@@ -232,12 +248,26 @@ def parse_book(book_id: str, app_api_base: str, user_agent: str) -> tuple[dict, 
     return metadata, entries
 
 
+class BatchRequestError(RuntimeError):
+    """A failure of the local chapter service."""
+
+    def __init__(self, message: str, chapters: dict | None = None) -> None:
+        super().__init__(message)
+        self.chapters = chapters or {}
+
+
 def _batch_response(response: requests.Response) -> dict:
+    if response.status_code in (401, 403, 429):
+        kind = "UPSTREAM_THROTTLED" if response.status_code == 429 else "UPSTREAM_DENIED"
+        raise BatchRequestError(f"{kind} code={response.status_code}")
     response.raise_for_status()
     payload = response.json()
     if payload.get("code") != 0:
-        raise RuntimeError(f"batch API error: {payload.get('message') or 'unknown error'}")
-    return (payload.get("data") or {}).get("chapters") or {}
+        raise BatchRequestError(str(payload.get("message") or "UPSTREAM_ERROR"))
+    chapters = (payload.get("data") or {}).get("chapters")
+    if not chapters:
+        raise BatchRequestError("UPSTREAM_NO_DATA")
+    return chapters
 
 
 def fetch_batch_by_range(app_api_base: str, book_id: str, start_index: int, end_index: int) -> dict:
@@ -258,6 +288,101 @@ def fetch_batch_by_ids(app_api_base: str, book_id: str, chapter_ids: list[str]) 
     return _batch_response(response)
 
 
+def chapter_client_path() -> Path:
+    value = os.getenv("FANQIE_CHAPTER_CLIENT", str(DEFAULT_CHAPTER_CLIENT))
+    return Path(value).expanduser().resolve()
+
+
+def _chapter_client_error_token(message: str) -> str:
+    lower = message.lower()
+    if "replacement limit" in lower or "code 110" in lower:
+        return "CHAPTER_DEVICE_LIMIT"
+    if "has no content" in lower or "has no data" in lower:
+        return "CHAPTER_NO_CONTENT"
+    if "key" in lower:
+        return "CHAPTER_KEY"
+    if "http " in lower:
+        return "CHAPTER_HTTP"
+    return "CHAPTER_CLIENT"
+
+
+def fetch_batch_by_client(book_id: str, chapter_ids: list[str], cache_root: Path) -> dict | None:
+    """Fetch chapters through the bundled single-chapter client.
+
+    Returns ``None`` when the optional native helper is absent so existing
+    deployments can still use the legacy local-service route.
+    """
+    client = chapter_client_path()
+    if not client.is_file() or not os.access(client, os.X_OK):
+        return None
+    state_path = cache_root / "device-v2.json"
+    command = [
+        str(client),
+        "fetch",
+        "--state",
+        str(state_path),
+        "--book",
+        book_id,
+        "--ids",
+        ",".join(chapter_ids),
+    ]
+    interval_ms = os.getenv("FANQIE_CHAPTER_INTERVAL_MS", "").strip()
+    if interval_ms.isdigit():
+        command.extend(["--interval-ms", interval_ms])
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        print("[chapter-client] chapter batch timed out", file=sys.stderr, flush=True)
+        raise BatchRequestError("CHAPTER_CLIENT: chapter batch timed out") from exc
+    except OSError as exc:
+        print(f"[chapter-client] could not start helper: {exc}", file=sys.stderr, flush=True)
+        raise BatchRequestError("CHAPTER_CLIENT: could not start helper") from exc
+
+    payload = None
+    for line in reversed(completed.stdout.splitlines()):
+        candidate = line.strip()
+        if not candidate:
+            continue
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            payload = parsed
+            break
+    if payload is None:
+        last_stderr = next(
+            (line.strip() for line in reversed(completed.stderr.splitlines()) if line.strip()),
+            "",
+        )
+        detail = re.sub(r"\s+", " ", last_stderr or f"invalid output (exit={completed.returncode})")[:300]
+        print(f"[chapter-client] {detail}", file=sys.stderr, flush=True)
+        raise BatchRequestError(f"CHAPTER_CLIENT: {detail}")
+
+    chapters = payload.get("chapters")
+    if not isinstance(chapters, dict):
+        chapters = {}
+    if completed.returncode != 0 or payload.get("ok") is not True:
+        raw_error = payload.get("error")
+        if not isinstance(raw_error, str) or not raw_error.strip():
+            raw_error = f"helper exited with code {completed.returncode}"
+        detail = re.sub(r"\s+", " ", raw_error).strip()[:300]
+        token = _chapter_client_error_token(detail)
+        print(f"[chapter-client] {detail}", file=sys.stderr, flush=True)
+        raise BatchRequestError(f"{token}: {detail}", chapters=chapters)
+    if not chapters:
+        raise BatchRequestError("CHAPTER_NO_CONTENT: chapter client returned no chapters")
+    return chapters
+
+
 def validate_epub(epub_path: Path, chapter_count: int) -> None:
     with zipfile.ZipFile(epub_path) as archive:
         bad_member = archive.testzip()
@@ -268,6 +393,32 @@ def validate_epub(epub_path: Path, chapter_count: int) -> None:
         actual = sum(name.startswith("text/chapter-") and name.endswith(".xhtml") for name in archive.namelist())
         if actual != chapter_count:
             raise RuntimeError(f"EPUB chapter count mismatch: {actual} != {chapter_count}")
+
+
+def store_returned_chapters(
+    cache: Path,
+    expected_by_id: dict[str, str],
+    chapter_map: dict[str, dict],
+    returned_by_id: dict,
+    item_ids: list[str],
+) -> None:
+    for item_id in item_ids:
+        entry = returned_by_id.get(item_id) or {}
+        title = html.unescape(entry.get("chapterName") or "").strip()
+        content = clean_content(entry.get("rawContent") or "")
+        problems = []
+        if normalize_title(title) != normalize_title(expected_by_id[item_id]):
+            problems.append(f"title mismatch: {title!r} != {expected_by_id[item_id]!r}")
+        if len(content) < 50:
+            problems.append(f"content too short: {len(content)}")
+        if problems:
+            raise RuntimeError(f"chapter {item_id}: {'; '.join(problems)}")
+        record = {"id": item_id, "title": expected_by_id[item_id], "content": content}
+        target = cache / f"{item_id}.json"
+        temporary = target.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(target)
+        chapter_map[item_id] = record
 
 
 def export_book(
@@ -303,27 +454,24 @@ def export_book(
             start_index = start + 1
             end_index = start + len(group)
             try:
-                returned = fetch_batch_by_range(app_api_base, book_id, start_index, end_index)
-                returned_by_id = {item_id: returned.get(str(index)) or {} for index, (item_id, _) in enumerate(group, start_index)}
-            except RuntimeError:
-                returned_by_id = fetch_batch_by_ids(app_api_base, book_id, uncached)
-            for item_id, _ in group:
-                entry = returned_by_id.get(item_id) or {}
-                title = html.unescape(entry.get("chapterName") or "").strip()
-                content = clean_content(entry.get("rawContent") or "")
-                problems = []
-                if normalize_title(title) != normalize_title(expected_by_id[item_id]):
-                    problems.append(f"title mismatch: {title!r} != {expected_by_id[item_id]!r}")
-                if len(content) < 50:
-                    problems.append(f"content too short: {len(content)}")
-                if problems:
-                    raise RuntimeError(f"chapter {item_id}: {'; '.join(problems)}")
-                record = {"id": item_id, "title": expected_by_id[item_id], "content": content}
-                target = cache / f"{item_id}.json"
-                temporary = target.with_suffix(".json.tmp")
-                temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-                temporary.replace(target)
-                chapter_map[item_id] = record
+                returned_by_id = fetch_batch_by_client(book_id, uncached, cache_root)
+                if returned_by_id is None:
+                    try:
+                        returned = fetch_batch_by_range(app_api_base, book_id, start_index, end_index)
+                        returned_by_id = {
+                            item_id: returned.get(str(index)) or {}
+                            for index, (item_id, _) in enumerate(group, start_index)
+                        }
+                    except BatchRequestError as err:
+                        if not retry_with_ids(str(err)):
+                            raise
+                        returned_by_id = fetch_batch_by_ids(app_api_base, book_id, uncached)
+            except BatchRequestError as err:
+                partial_ids = [item_id for item_id in uncached if item_id in err.chapters]
+                if partial_ids:
+                    store_returned_chapters(cache, expected_by_id, chapter_map, err.chapters, partial_ids)
+                raise
+            store_returned_chapters(cache, expected_by_id, chapter_map, returned_by_id, uncached)
         print(f"downloaded {min(start + len(group), len(entries))}/{len(entries)}", flush=True)
         if start + len(group) < len(entries):
             time.sleep(0.5)
@@ -414,4 +562,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BatchRequestError as err:
+        print(user_message(str(err)) or "章节服务返回错误，任务已停止", file=sys.stderr)
+        sys.exit(1)

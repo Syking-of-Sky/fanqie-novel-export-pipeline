@@ -2,7 +2,9 @@
 
 ## Overview
 
-This repository turns a verified workflow into a reproducible toolchain: accept a numeric `book_id` or share URL, read the directory from the local Java service, fetch chapters in batches, deduplicate by chapter ID, normalize the text, fetch the official cover, write TXT/EPUB, validate the EPUB, create a manifest, and run a title-idempotent server import.
+This repository turns a verified workflow into a reproducible toolchain: accept a numeric `book_id` or share URL, read the directory from the local Java service, fetch one chapter per request through the bundled native client, deduplicate by chapter ID, normalize the text, fetch the official cover, write TXT/EPUB, validate the EPUB, create a manifest, and run a title-idempotent server import.
+
+> December 2026 chapter-API migration: the retired `reader/batch_full/v` endpoint returns HTTP 200 with `code=110`. Build the native single-chapter client before exporting. See [`docs/2026-12-27-single-chapter-migration.zh-CN.md`](docs/2026-12-27-single-chapter-migration.zh-CN.md) for protocol details and verification.
 
 The formal release report lives in `docs/2026-08-24_fanqie-export-pipeline-report.md`.
 
@@ -13,6 +15,7 @@ This is a **workflow repository, not a content mirror**. It intentionally exclud
 ## Prerequisites
 
 - Python 3.9+ and `requests`.
+- A Rust toolchain (`cargo`/`rustc`) to build `native/chapter-client/` into `bin/fanqie-chapter-client`.
 - Java 8+ and the Maven Wrapper. The deployer supplies matching Unidbg runtime resources.
 - Optional Node.js for the existing server-side `import-with-manifest.js` job.
 
@@ -20,13 +23,14 @@ This is a **workflow repository, not a content mirror**. It intentionally exclud
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install requests
+./scripts/build_chapter_client.sh
 ```
 
 ## End-to-end flow
 
 1. **Resolve input**: accept a numeric ID or a share URL. Resolve short links outside this repository when necessary.
 2. **Read the catalog**: call local `GET /api/fqsearch/directory/{bookId}` and build an ordered `(item_id, title)` list.
-3. **Fetch batches**: request up to 30 chapters by ordinal range first; fall back to explicit `chapterIds` if range resolution fails.
+3. **Fetch chapters**: inspect cache in groups of 30 and fetch missing chapters through `bin/fanqie-chapter-client`, which uses the current app signing scheme and the single-chapter `reader/full/v` endpoint. Requests are spaced 1300 ms apart by default; rejected devices trigger a key refresh or anonymous-device rotation.
 4. **Resume safely**: atomically write `cache/app/<book_id>/<item_id>.json`; reruns fetch only missing or invalid chapters.
 5. **Normalize and deduplicate**: remove HTML/XHTML noise, entities, footers, and private-use characters; use `item_id` as the uniqueness key and verify titles.
 6. **Fetch the official cover**: prefer `coverUrl`/`thumbUrl` from catalog or page metadata, accept JPEG/PNG only, and embed the cover into the output directory and EPUB.
@@ -51,7 +55,7 @@ python scripts/make_manifest.py outputs/<channel>/<title> --channel '<channel>'
 python scripts/validate_epub.py outputs/<channel>/<title>/<title>.epub
 ```
 
-`--workers` remains a compatibility flag; requests are intentionally serialized to reduce rate-limit pressure. Use `--skip-cover` only when a coverless export is intentional.
+`--workers` remains a compatibility flag; requests are intentionally serialized to reduce rate-limit pressure. Use `--skip-cover` only when a coverless export is intentional. Without `bin/fanqie-chapter-client`, the exporter falls back to the legacy Java batch route; because that upstream endpoint is retired, run `./scripts/build_chapter_client.sh` before the first export.
 
 ## Java service
 
@@ -63,7 +67,7 @@ export SPRING_PROFILES_ACTIVE=dev,local
 ./mvnw spring-boot:run
 ```
 
-The safe default binds locally and keeps upstream calls disabled. Supply `FANQIE_API_BASE_URL`, `FANQIE_COOKIE`, device fields, and `FANQIE_REGISTRATION_KEY` only at deployment time. Unidbg `apk/`, `lib/`, `rootfs/`, and `other/` assets are intentionally external.
+The safe default binds locally and keeps upstream calls disabled. Supply `FANQIE_API_BASE_URL`, `FANQIE_COOKIE`, device fields, and `FANQIE_REGISTRATION_KEY` only at deployment time. Unidbg `apk/`, `lib/`, `rootfs/`, and `other/` assets are intentionally external. After December 2026, the Java service remains the directory backend; chapter bodies go through the native client, whose anonymous device state lives in `cache/device-v2.json` with mode `0600` and is never committed.
 
 ## Manifest import
 
@@ -89,7 +93,7 @@ The server contract is: keep manifest and EPUBs together; deduplicate by title; 
 
 - **429 Too Many Requests**: honor `Retry-After` or exponential backoff, reuse cache, and do not restart a full-book download.
 - **Official cover URL not found**: catalog/page metadata did not return `coverUrl`/`thumbUrl`; use `--skip-cover` only if a text-only export is acceptable.
-- **ILLEGAL_ACCESS**: check device/session configuration and request rate.
+- **ILLEGAL_ACCESS / code=110**: confirm `bin/fanqie-chapter-client` was built and is executable, and that the exporter is using the single-chapter route. The old batch body endpoint is retired. If the anonymous device is rejected, keep the cache and retry; the client rotates devices automatically. Do not run duplicate exports concurrently.
 - **Empty response**: verify local service health and runtime assets, then retry only missing batches.
 - **Small cover payload / unsupported format**: you likely received an error page, rate-limit page, or placeholder asset; back off and retry later.
 - **EPUB validation failure**: regenerate the EPUB and ensure the transfer path does not rewrite the ZIP.
@@ -104,7 +108,7 @@ See `docs/troubleshooting.en.md` for the expanded troubleshooting table.
 
 ## Security and privacy
 
-Before committing, review `git status --ignored` and scan for identifiers, cookies, bearer values, registration keys, and absolute paths. Keep deployment secrets in a secret manager, environment, or ignored local profile; rotate any value that was accidentally logged.
+Before committing, review `git status --ignored` and scan for identifiers, cookies, bearer values, registration keys, and absolute paths. `bin/` contains host-specific build artifacts and `cache/device-v2.json` contains the local anonymous device and content key; neither belongs in Git. Keep deployment secrets in a secret manager, environment, or ignored local profile; rotate any value that was accidentally logged.
 
 ## License
 

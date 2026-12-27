@@ -26,8 +26,8 @@ Use this file as the source of truth for public GitHub presentation.
 
 ### Chinese
 
-`公开整理了一个番茄小说导出流程仓库：从分享链接 / book_id 开始，走目录、批量章节、cache 断点续传、去重、TXT/EPUB、校验、manifest 和服务器幂等导入。代码、配置模板和双语说明都在仓库里，正文与凭据不入库。`
+`公开整理了一个番茄小说导出流程仓库：从分享链接 / book_id 开始，走目录、单章协议正文、cache 断点续传、去重、TXT/EPUB、校验、manifest 和服务器幂等导入。代码、配置模板和双语说明都在仓库里，正文与凭据不入库。`
 
 ### English
 
-`Published a bilingual workflow repository for a reproducible Fanqie export/import pipeline: share URL or book_id -> catalog -> batch chapters -> resumable cache -> dedup -> TXT/EPUB -> validation -> manifest -> idempotent import.`
+`Published a bilingual workflow repository for a reproducible Fanqie export/import pipeline: share URL or book_id -> catalog -> signed single-chapter fetch -> resumable cache -> dedup -> TXT/EPUB -> validation -> manifest -> idempotent import.`

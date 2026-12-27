@@ -9,12 +9,12 @@ flowchart LR
         resolve[Resolve canonical book ID]:::proc
     end
 
-    subgraph Fetch[Catalog and chapter fetch]
+    subgraph Fetch[Catalog and single-chapter fetch]
         catalog[Local catalog API]:::proc
         cache[Resumable per-chapter cache]:::proc
-        batch[Batch chapter request]:::proc
-        fallback{Range works?}:::check
-        ids[Fallback to chapterIds]:::proc
+        single[Single-chapter client<br/>current app signing]:::proc
+        rotate{Device rejected?}:::check
+        recover[Refresh key or rotate device]:::proc
     end
 
     subgraph Build[Normalization and export]
@@ -31,7 +31,7 @@ flowchart LR
         shelf[Verify final bookshelf state]:::check
     end
 
-    share --> resolve --> catalog --> cache --> batch --> fallback
-    fallback -- yes --> clean
-    fallback -- no --> ids --> clean
+    share --> resolve --> catalog --> cache --> single --> rotate
+    rotate -- no --> clean
+    rotate -- yes --> recover --> single
     clean --> dedup --> cover --> export --> verify --> manifest --> import --> shelf

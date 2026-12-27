@@ -13,6 +13,7 @@ results/
 
 # Java/Maven build products
 service/target/
+native/chapter-client/target/
 *.class
 *.log
 
@@ -21,6 +22,7 @@ service/target/
 *.py[cod]
 
 # Runtime binaries that must be prepared separately
+bin/
 service/src/main/resources/com/dragon/read/oversea/gp/apk/
 service/src/main/resources/com/dragon/read/oversea/gp/lib/
 service/src/main/resources/com/dragon/read/oversea/gp/rootfs/

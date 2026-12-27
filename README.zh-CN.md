@@ -2,7 +2,9 @@
 
 ## 项目用途
 
-本项目把一次已验证的小说整理流程做成可复现工具链：输入数字 `book_id` 或分享链接，读取本地 Java 服务暴露的目录，按批次获取章节，按章节 ID 去重，清理正文，补抓官方封面，输出 TXT/EPUB，生成校验报告和服务器导入清单。
+本项目把一次已验证的小说整理流程做成可复现工具链：输入数字 `book_id` 或分享链接，读取本地 Java 服务暴露的目录，通过单章客户端获取正文，按章节 ID 去重，清理正文，补抓官方封面，输出 TXT/EPUB，生成校验报告和服务器导入清单。
+
+> 2026-12 正文接口迁移：旧 `reader/batch_full/v` 已停用（HTTP 200 + `code=110`）；请先构建随包单章客户端，再执行导出。说明见 [`docs/2026-12-27-single-chapter-migration.zh-CN.md`](docs/2026-12-27-single-chapter-migration.zh-CN.md)。
 
 正式流程报告见 `docs/2026-08-24_fanqie-export-pipeline-report.md`。
 
@@ -13,6 +15,7 @@
 ## 前置依赖
 
 - Python 3.9+ 与 `requests`。
+- Rust 工具链（`cargo`/`rustc`），用于把 `native/chapter-client/` 构建为 `bin/fanqie-chapter-client`。
 - Java 8+、Maven Wrapper；服务运行需要部署者自行准备匹配版本的 Unidbg 资源。
 - 可选：Node.js（服务器已有 `import-with-manifest.js` 时使用）。
 
@@ -20,13 +23,14 @@
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install requests
+./scripts/build_chapter_client.sh
 ```
 
 ## 完整流程
 
 1. **解析输入**：接受数值 ID 或 `changdunovel.com/t/...`、`fanqienovel.com/page/...` 链接；数值 ID 直接使用，非数值短链由上游页面/已知解析器补全后再执行。
 2. **读取目录**：调用本地 `GET /api/fqsearch/directory/{bookId}`，建立有序 `(item_id, title)` 列表。
-3. **批量读取正文**：每 30 章优先请求 `chapterRange`；范围失败时使用同一批次的 `chapterIds`。
+3. **单章读取正文**：每 30 章为一组检查缓存；缺失章节由 `bin/fanqie-chapter-client` 按当前 App 协议调用单章 `reader/full/v`。客户端默认每章间隔 1300 毫秒，设备被拒绝时会刷新密钥或轮换匿名设备。
 4. **断点续传**：成功章节写入 `cache/app/<book_id>/<item_id>.json`，临时文件原子替换；再次运行只补缺失或不合格章节。
 5. **清理与去重**：去 HTML/XHTML 标签、实体、尾注和异常字符；以 `item_id` 去重并核验标题，避免重复章节混入导出。
 6. **补抓官方封面**：优先使用目录/页面元数据中的 `coverUrl`/`thumbUrl`，仅接受 JPEG/PNG，并把封面写入导出目录与 EPUB。
@@ -51,7 +55,7 @@ python scripts/make_manifest.py outputs/<频道>/<书名> --channel '<频道>'
 python scripts/validate_epub.py outputs/<频道>/<书名>/<书名>.epub
 ```
 
-`--workers` 只为兼容旧命令保留；当前流程刻意串行，避免触发上游频控。`--skip-cover` 仅在明确不需要封面时使用。
+`--workers` 只为兼容旧命令保留；当前流程刻意串行，避免触发上游频控。`--skip-cover` 仅在明确不需要封面时使用。如果本机没有 `bin/fanqie-chapter-client`，导出器会退回旧本地服务路径，但旧批量正文接口已停用，因此正常使用前必须先执行 `./scripts/build_chapter_client.sh`。
 
 ## Java 服务
 
@@ -63,7 +67,7 @@ export SPRING_PROFILES_ACTIVE=dev,local
 ./mvnw spring-boot:run
 ```
 
-默认只监听本机，且 `FANQIE_API_ENABLED=false`。真实的 `FANQIE_API_BASE_URL`、`FANQIE_COOKIE`、设备字段和 `FANQIE_REGISTRATION_KEY` 必须通过部署配置注入。Unidbg 所需 `apk/`、`lib/`、`rootfs/`、`other/` 目录不在仓库中。
+默认只监听本机，且 `FANQIE_API_ENABLED=false`。真实的 `FANQIE_API_BASE_URL`、`FANQIE_COOKIE`、设备字段和 `FANQIE_REGISTRATION_KEY` 必须通过部署配置注入。Unidbg 所需 `apk/`、`lib/`、`rootfs/`、`other/` 目录不在仓库中。Java 服务在 2026-12 之后继续承担目录查询；导出器的正文请求改由随包单章客户端处理，其匿名设备状态写入 `cache/device-v2.json`（权限 `0600`，不入库）。
 
 ## manifest 导入
 
@@ -91,7 +95,7 @@ export SPRING_PROFILES_ACTIVE=dev,local
 
 - **429**：等待 `Retry-After` 或指数退避，复用 cache，不重复下载整本书。
 - **找不到官方封面 URL**：说明目录/页面元数据没有返回 `coverUrl`/`thumbUrl`；如果只是临时导正文，可加 `--skip-cover`。
-- **ILLEGAL_ACCESS**：通常是设备风控或请求频率问题；降低频率、检查部署配置。
+- **ILLEGAL_ACCESS / code=110**：先确认本机已构建可执行的 `bin/fanqie-chapter-client`，并且导出器已使用单章路径；旧批量正文接口已停用。若是设备被拒，保留缓存后重试，客户端会自动换新匿名设备；不要并发重跑整本书。
 - **空响应**：确认本地服务健康、运行时资源完整，再只重试缺失批次。
 - **封面过小或格式不对**：通常拿到的是错误页、风控页或占位资源；先退避，再重试该书。
 - **EPUB 校验失败**：删除该 EPUB 后重生成，检查上传过程是否压缩/改写 ZIP。
@@ -106,7 +110,7 @@ export SPRING_PROFILES_ACTIVE=dev,local
 
 ## 隐私与发布边界
 
-提交前确认 `git status --ignored` 中只出现预期的 `outputs/`、`cache/`、`target/`。如果日志里出现 Cookie、签名头、设备标识或真实密钥，先删除并轮换后再保存日志。
+提交前确认 `git status --ignored` 中只出现预期的 `bin/`、`outputs/`、`cache/`、`target/`。如果日志里出现 Cookie、签名头、设备标识或真实密钥，先删除并轮换后再保存日志。`bin/` 是主机相关编译产物，`cache/device-v2.json` 保存本机匿名设备与正文密钥，两者都不提交。
 
 ## 许可
 

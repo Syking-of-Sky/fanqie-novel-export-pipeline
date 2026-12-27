@@ -2,6 +2,20 @@
 
 This project follows a simple Keep a Changelog-style format for workflow and documentation changes.
 
+## [0.2.0] - 2026-12-27
+
+### Fixed
+
+- Replaced the retired `reader/batch_full/v` chapter request path with the current single-chapter `reader/full/v` protocol and new request signing.
+- Added automatic anonymous-device and key rotation when upstream rejects a device, while retaining partial batch progress in the atomic chapter cache.
+- Kept the existing TXT, EPUB, manifest, verification, and resumable-cache contracts unchanged.
+
+### Added
+
+- Native Rust chapter client in `native/chapter-client/` with reference test vectors, MIT attribution, and a reproducible build script (`scripts/build_chapter_client.sh`).
+- Offline Python regression tests for single-chapter integration, partial-batch resume, cache ordering, and TXT/EPUB generation.
+- Migration notes and troubleshooting updates for HTTP 200 with `code=110`.
+
 ## [0.1.0] - 2026-08-24
 
 ### Added
